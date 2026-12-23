@@ -6,7 +6,7 @@
 > 螺壳实验室的研究发布：试验在 ANE 上跑 30B 模型，不是我们产品里用的模型。方法来自
 > [gemma4-31b-ane](https://github.com/luokelabs/gemma4-31b-ane)，这里新增了树形草稿和 GPU + ANE 配合预填。
 
-[English](README.md) · [结果](docs/results.md) · [工程笔记](docs/engineering_notes.md) · [完整实验记录（中文）](docs/lab_notes_zh.md)
+[English](README.md) · 模型权重：[Hugging Face](https://huggingface.co/luokelabs/Muse-Glimmer-1.5-30B-CoreAI-ANE) · [结果](docs/results.md) · [工程笔记](docs/engineering_notes.md) · [完整实验记录（中文）](docs/lab_notes_zh.md)
 
 | Mac mini M6 32 GB，贪心；GPU → 本仓库 | 短提示（约 170 token） | 中等（553–1075） | 长（2160–3365） |
 |---|---|---|---|
@@ -21,16 +21,21 @@ GPU = MLX INT4 + 同一个 DFlash-2 草稿，用 mlx-vlm 默认设置（一条�
 
 ## 快速开始
 
-需要 32 GB 内存的苹果芯片 Mac、macOS 27、Xcode 命令行工具、Python 3.12 和 3.13（或装 uv）。源权重和草稿约 19 GB，ANE 模型约 13 GB，
+需要 32 GB 内存的苹果芯片 Mac、macOS 27、Xcode 命令行工具、Python 3.12（或装 uv；自己转换模型还要 3.13）。源权重和草稿约 19 GB，ANE 模型约 13 GB，
 另外至少留 20 GB 空闲磁盘：磁盘太满时系统会清掉编译缓存，加载报 `nilError`，用 `fix_cache.py <模型目录>` 修。
-
-没有发布转换好的权重，要在自己机器上从 Meta 的 INT4 权重建（M6 上约 75 分钟）：
 
 ```bash
 git clone https://github.com/luokelabs/glimmer1.5-30b-ane && cd glimmer1.5-30b-ane
-scripts/setup.sh        # 两个 Python 环境、ANEMLL Forge、Swift 桥接
-scripts/download.sh     # 源权重和草稿，放到 ./models
-scripts/build.sh        # 建 ANE 模型，中断后重跑会接着建
+scripts/setup.sh        # Python 环境、ANEMLL Forge、Swift 桥接
+scripts/download.sh     # ANE 模型（约 13 GB）、MLX INT4 权重（17.4 GB）、草稿（1.9 GB），放到 ./models
+```
+
+MLX 权重也必须下载：分词器、词嵌入和 GPU 分担的那几层都从里面读。第一次加载要为你的 Mac 编译，需要几分钟。
+
+不下载、自己转换 ANE 模型（M6 上约 75 分钟）：
+
+```bash
+EXPORT=1 scripts/setup.sh && SKIP_ANE=1 scripts/download.sh && scripts/build.sh
 ```
 
 用最优方案跑自己的提示（JSON 列表，每项 `[类别, 提示]` 或 `[类别, 提示, 最多 token 数]`）：

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the ANE model: 13 chunks of 4 layers + the output head, 4-bit LUTs fitted on the fly from the MLX weights.
 #   scripts/build.sh [out_dir]      (default models/glimmer15-ane-4k; ~75 min on an M6 mini, ~12.7 GB)
-# Finished chunks are skipped, so rerun it if it was stopped. Keep 20+ GB free: when the disk runs low macOS evicts
+# Needs EXPORT=1 scripts/setup.sh. Finished chunks are skipped, so rerun it if it was stopped. Keep 20+ GB free: when the disk runs low macOS evicts
 # freshly compiled programs and loading fails with nilError (then: fix_cache.py <model_dir>).
 # TREE_T=16: the T=16 entry takes its within-block mask as an input (chain and tree drafts both work).
 # LUT_GROUP: table repeated per 128 output channels keeps the weights compact in memory; 202048 is not a multiple of 128, so the head uses 64.

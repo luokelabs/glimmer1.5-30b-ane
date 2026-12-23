@@ -8,7 +8,7 @@ Mac mini (M6, 32 GB) this decodes 57–67% faster than the GPU alone and uses ab
 > The methods come from [gemma4-31b-ane](https://github.com/luokelabs/gemma4-31b-ane); this repo adds tree drafts and a
 > GPU + ANE prefill pipeline.
 
-[中文说明](README_zh.md) · [Results](docs/results.md) · [Engineering notes](docs/engineering_notes.md) · [Full lab notes (Chinese)](docs/lab_notes_zh.md)
+[中文说明](README_zh.md) · Model weights: [Hugging Face](https://huggingface.co/luokelabs/Muse-Glimmer-1.5-30B-CoreAI-ANE) · [Results](docs/results.md) · [Engineering notes](docs/engineering_notes.md) · [Full lab notes (Chinese)](docs/lab_notes_zh.md)
 
 | Mac mini M6 32 GB, greedy; GPU → this repo | Short prompts (~170 tokens) | Medium (553–1075) | Long (2160–3365) |
 |---|---|---|---|
@@ -37,7 +37,7 @@ Accuracy on 380 items: 339 right vs 340 on the GPU ([details](docs/results.md#ac
 ## Requirements
 
 - Apple silicon Mac with **32 GB** of memory (peak use is 28–29 GB for the whole machine; close other heavy apps).
-- macOS 27 with Core AI, Xcode command line tools, Python 3.12 (runtime) and 3.13 (conversion), or [uv](https://docs.astral.sh/uv/).
+- macOS 27 with Core AI, Xcode command line tools, Python 3.12 (plus 3.13 to convert the model yourself), or [uv](https://docs.astral.sh/uv/).
 - Disk: ~19 GB for the source weights and drafter, ~13 GB for the ANE model, plus the Core AI compile cache. Keep 20+ GB
   free after that: when the disk runs low macOS evicts compiled programs and loading fails with `nilError`
   (run `fix_cache.py <model_dir>`).
@@ -45,14 +45,14 @@ Accuracy on 380 items: 339 right vs 340 on the GPU ([details](docs/results.md#ac
 
 ## Quick start
 
-No converted weights are published; the build fits the 4-bit tables from Meta's INT4 weights on your machine (~75 min on an M6).
-
 ```bash
 git clone https://github.com/luokelabs/glimmer1.5-30b-ane && cd glimmer1.5-30b-ane
-scripts/setup.sh        # two venvs, ANEMLL Forge at the tested commit, Swift bridge
-scripts/download.sh     # MLX INT4 weights (~17.4 GB) + DFlash-2 drafter (~1.9 GB) into ./models
-scripts/build.sh        # ANE model into models/glimmer15-ane-4k; rerun to resume
+scripts/setup.sh        # venv, ANEMLL Forge at the tested commit, Swift bridge
+scripts/download.sh     # ANE model (~13 GB), MLX INT4 weights (~17.4 GB), DFlash-2 drafter (~1.9 GB) into ./models
 ```
+
+The MLX weights are needed too: the runtime takes the tokenizer, token embeddings and GPU layers from them. The first load compiles the
+model for your Mac (several minutes).
 
 Run your own prompts (a JSON list of `[category, prompt]` or `[category, prompt, max_tokens]`), best setup:
 
@@ -61,6 +61,12 @@ GPU_LAYERS=12 TREE=1 .venv/bin/python ane_spec.py models/glimmer15-ane-4k eval/p
 ```
 
 Both options are off by default. `GPU_LAYERS=0` saves about 2 GB of memory and costs about 20% more time to first token on long prompts.
+
+To convert the model yourself instead of downloading it (~75 min on an M6):
+
+```bash
+EXPORT=1 scripts/setup.sh && SKIP_ANE=1 scripts/download.sh && scripts/build.sh
+```
 
 Measure like the table above (speed, power, peak memory):
 

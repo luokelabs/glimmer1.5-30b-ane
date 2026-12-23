@@ -1,7 +1,7 @@
 glimmer1.5-30b-ane
 Copyright 2026 the glimmer1.5-30b-ane authors. Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-No model weights are distributed here. This project uses or derives from:
+No model weights are distributed in this repository. This project uses or derives from:
 
 - Muse Glimmer 1.5 30B and its DFlash-2 drafter, Copyright Meta Platforms, Inc., Apache License 2.0; use is also subject
   to the usage policy that ships with the model. Downloaded in the MLX conversion by Avifenesh
