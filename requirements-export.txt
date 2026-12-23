@@ -1,0 +1,10 @@
+# conversion (.venv-export, Python 3.13): PyTorch -> Core AI. Not needed to run a model that is already built
+coreai-core==1.0.0b2
+coreai-torch==0.4.2
+coreai-opt==0.2.1
+torch==2.11.0
+torchao==0.17.0
+numpy==2.3.5
+transformers==5.12.1
+tokenizers==0.22.2
+safetensors==0.7.0

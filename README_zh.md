@@ -1,0 +1,66 @@
+# Muse Glimmer 1.5 30B 跑在苹果神经引擎上
+
+把 **Muse Glimmer 1.5 30B**（稠密，只做文字部分）的 52 层全部放到 32 GB Mac 的**神经引擎（ANE）**上跑，GPU 只跑小的 DFlash-2 草稿模型，
+也可以分担预填的前几层。在 Mac mini（M6，32 GB）上，解码比只用 GPU 快 57–67%，每 token 用电约一半。
+
+> 螺壳实验室的研究发布：试验在 ANE 上跑 30B 模型，不是我们产品里用的模型。方法来自
+> [gemma4-31b-ane](https://github.com/luokelabs/gemma4-31b-ane)，这里新增了树形草稿和 GPU + ANE 配合预填。
+
+[English](README.md) · [结果](docs/results.md) · [工程笔记](docs/engineering_notes.md) · [完整实验记录（中文）](docs/lab_notes_zh.md)
+
+| Mac mini M6 32 GB，贪心；GPU → 本仓库 | 短提示（约 170 token） | 中等（553–1075） | 长（2160–3365） |
+|---|---|---|---|
+| 解码 tok/s | 18.2 → **28.6** | 17.7 → **28.8** | 17.2 → **28.9** |
+| 解码能耗（整机）J/token | 2.09 → **1.06** | 2.24 → **1.05** | 2.24 → **1.01** |
+| 预填 tok/s | **261** → 223 | 247 → **264** | 203 → **277** |
+| 平均首 token，秒 | **0.65** → 0.76 | 3.22 → **3.02** | 13.6 → **10.0** |
+| 整机已用内存峰值，GB | **24.8** → 28.0 | **26.5** → 28.8 | **26.5** → 28.5 |
+
+GPU = MLX INT4 + 同一个 DFlash-2 草稿，用 mlx-vlm 默认设置（一条链），没有给它做树形。两边都用一条链时，ANE 快约 32%，省电约 41%。
+准确率：380 题答对 339，GPU 答对 340，分不出差别。
+
+## 快速开始
+
+需要 32 GB 内存的苹果芯片 Mac、macOS 27、Xcode 命令行工具、Python 3.12 和 3.13（或装 uv）。源权重和草稿约 19 GB，ANE 模型约 13 GB，
+另外至少留 20 GB 空闲磁盘：磁盘太满时系统会清掉编译缓存，加载报 `nilError`，用 `fix_cache.py <模型目录>` 修。
+
+没有发布转换好的权重，要在自己机器上从 Meta 的 INT4 权重建（M6 上约 75 分钟）：
+
+```bash
+git clone https://github.com/luokelabs/glimmer1.5-30b-ane && cd glimmer1.5-30b-ane
+scripts/setup.sh        # 两个 Python 环境、ANEMLL Forge、Swift 桥接
+scripts/download.sh     # 源权重和草稿，放到 ./models
+scripts/build.sh        # 建 ANE 模型，中断后重跑会接着建
+```
+
+用最优方案跑自己的提示（JSON 列表，每项 `[类别, 提示]` 或 `[类别, 提示, 最多 token 数]`）：
+
+```bash
+GPU_LAYERS=12 TREE=1 .venv/bin/python ane_spec.py models/glimmer15-ane-4k eval/prompts/spec_prompts.json --max 128 --out out.json
+```
+
+两个选项默认都是关的。`GPU_LAYERS=0` 少占约 2 GB 内存，长提示首 token 慢约 20%。
+
+测速、测功耗和内存（功耗要装 `mactop`）：
+
+```bash
+scripts/bench.sh ane_short 12  eval/prompts/spec_prompts.json 128
+scripts/bench.sh gpu_short gpu eval/prompts/spec_prompts.json 128
+```
+
+## 文件
+
+- `glimmer_ane.py`、`glimq.py`：ANE 版模型、4 位查表拟合、导出。
+- `glimmer_rt.py`：运行时。`ane_spec.py`：GPU 起草 + ANE 校验，`TREE=1` 打开树形。`hybrid_prefill.py`：GPU + ANE 配合预填。
+- `scripts/`：安装、下载、构建、测速、准确率、内存保护。
+- `eval/`：GPU 基线、数值核对、准确率的抽题 / 答题 / 判分、功耗积分、草稿树重放。
+- `probes/`：权重格式和计时探针、两个请求交替；只为复现实验记录，跑模型用不到。
+
+## 限制
+
+- 只建了 4096 token 上下文；长上下文的准确率没有测过（只在约 3400 token 做过简单的口令检查）。
+- 只支持贪心解码；没有聊天界面和服务；没有转换视觉部分。
+- `GPU_LAYERS` 大于 0 时，生成的文字可能和只用 ANE 时不同，KL 和准确率没有变差。
+- 只在一台机器上测过（Mac mini M6 32 GB，macOS 27.0.1）。
+
+代码 Apache-2.0。模型来自 Meta（Apache-2.0，另有使用政策），使用前请确认条款允许。其他来源见 [NOTICE](NOTICE)。

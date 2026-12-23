@@ -1,0 +1,15 @@
+#!/bin/bash
+# Build the ANE model: 13 chunks of 4 layers + the output head, 4-bit LUTs fitted on the fly from the MLX weights.
+#   scripts/build.sh [out_dir]      (default models/glimmer15-ane-4k; ~75 min on an M6 mini, ~12.7 GB)
+# Finished chunks are skipped, so rerun it if it was stopped. Keep 20+ GB free: when the disk runs low macOS evicts
+# freshly compiled programs and loading fails with nilError (then: fix_cache.py <model_dir>).
+# TREE_T=16: the T=16 entry takes its within-block mask as an input (chain and tree drafts both work).
+# LUT_GROUP: table repeated per 128 output channels keeps the weights compact in memory; 202048 is not a multiple of 128, so the head uses 64.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT=${1:-models/glimmer15-ane-4k}; PY=${PY:-.venv-export/bin/python}; mkdir -p logs "$OUT"
+export TS=1,8,16,64 TREE_T=16
+LUT_GROUP=128 scripts/memguard.sh logs/build "$PY" glimmer_ane.py build "$OUT" --ctx "${CTX:-4096}" --chunk 4
+[ -d "$OUT/head.aimodel" ] || LUT_GROUP=64 scripts/memguard.sh logs/build_head "$PY" glimmer_ane.py head "$OUT"
+"${RUN_PY:-.venv/bin/python}" fix_cache.py "$OUT"
+echo "built $OUT"
