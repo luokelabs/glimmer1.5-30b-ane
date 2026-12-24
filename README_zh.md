@@ -6,6 +6,8 @@
 > 螺壳实验室的研究发布：试验在 ANE 上跑 30B 模型，不是我们产品里用的模型。方法来自
 > [gemma4-31b-ane](https://github.com/luokelabs/gemma4-31b-ane)，这里新增了树形草稿和 GPU + ANE 配合预填。
 
+完整文章和数据：[在 Apple ANE 上运行 Muse Glimmer 1.5 30B](https://luoke.ai/zh/blog/muse-glimmer-1p5-30b-ane?utm_source=github&utm_medium=referral)
+
 [English](README.md) · 模型权重：[Hugging Face](https://huggingface.co/luokelabs/Muse-Glimmer-1.5-30B-CoreAI-ANE) · [结果](docs/results.md) · [工程笔记](docs/engineering_notes.md) · [完整实验记录（中文）](docs/lab_notes_zh.md)
 
 | Mac mini M6 32 GB，贪心；GPU → 本仓库 | 约 170 token（16 条） | 553–1075（6 条） | 2160–3365（6 条） | 8K–30K（9 条） |
