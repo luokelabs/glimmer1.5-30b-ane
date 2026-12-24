@@ -2,11 +2,12 @@
 # Download into ./models: the ANE model (~13 GB), the MLX INT4 weights (~17.4 GB; embeddings, tokenizer, GPU prefill layers, GPU
 # baseline) and the DFlash-2 drafter (~1.9 GB), then check the SHA-256 of the last two. If it stalls, stop it and rerun:
 # finished files are kept.   SKIP_ANE=1: leave out the ANE model, to build it yourself with scripts/build.sh.
+# The first release (4K context only) is kept as the tag 4k-only in both the model repo and this one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HF=.venv/bin/hf; [ -x "$HF" ] || HF=hf
 M=models/glimmer15-int4-mlx; D=models/glimmer15-int4-assistant-mlx
-[ "${SKIP_ANE:-0}" = 1 ] || "$HF" download "${ANE_REPO:-luokelabs/Muse-Glimmer-1.5-30B-CoreAI-ANE}" --local-dir models/glimmer15-ane-4k
+[ "${SKIP_ANE:-0}" = 1 ] || "$HF" download "${ANE_REPO:-luokelabs/Muse-Glimmer-1.5-30B-CoreAI-ANE}" --local-dir models/glimmer15-ane-32k
 "$HF" download Avifenesh/Muse-Glimmer-1.5-30B-INT4-MLX --local-dir $M
 "$HF" download Avifenesh/Muse-Glimmer-1.5-30B-INT4-assistant-MLX --local-dir $D
 shasum -a 256 -c <<EOF

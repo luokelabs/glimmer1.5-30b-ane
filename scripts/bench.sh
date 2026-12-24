@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 n=${1:?name}; mode=${2:?gpu or number of GPU prefill layers}; pr=${3:?prompts.json}; mx=${4:-128}
-PY=${PY:-.venv/bin/python}; MD=${MD:-models/glimmer15-ane-4k}; MACTOP=${MACTOP:-mactop}; mkdir -p logs
+PY=${PY:-.venv/bin/python}; MD=${MD:-models/glimmer15-ane-32k}; MACTOP=${MACTOP:-mactop}; mkdir -p logs
 export TREE=${TREE:-1} MLX_CACHE_MB=${MLX_CACHE_MB:-256}
 snap() { vm_stat | awk '{gsub("\\.","",$NF)} /page size of/{p=$8} /wired down/{w=$NF} /Anonymous pages/{a=$NF} /occupied by compressor/{c=$NF} END{printf "%.2f\n", (w+a+c)*p/2^30}'; }
 snap > logs/mem_$n.txt

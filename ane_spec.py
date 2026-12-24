@@ -15,6 +15,7 @@ MLX, DRAFT = str(paths.GLIM_MLX), str(paths.DRAFT)
 ADAPT = float(os.environ.get("ADAPT", 0)); SMALL = int(os.environ.get("SMALL", 8))   # ADAPT=t: block SMALL while the EMA of accepted drafts < t
 TREE = os.environ.get("TREE", "0") == "1"   # verify a best-first candidate tree instead of a chain (needs a build with TREE_T=<block>)
 GPU_LAYERS = int(os.environ.get("GPU_LAYERS", 0))   # >0 (multiple of 4): prefill runs these first layers on the GPU, pipelined with the ANE (hybrid_prefill.py)
+DWIN = 2047   # the drafter only attends to this many past positions (sliding_window - 1): older prompt features are dropped
 
 
 mx.set_cache_limit(int(os.environ.get("MLX_CACHE_MB", 256)) << 20)   # default limit let freed buffers pile up to 4+ GB on long prompts
@@ -102,12 +103,12 @@ def main(md, prompts, maxtok, block, outp):
     stats = {"rounds": 0, "accepted": 0, "draft_s": 0.0, "verify_s": 0.0, "ane_s": 0.0, "post_s": 0.0, "hist": [0] * block}
 
     def prefill(ids):
-        """run the prompt; returns logits of its last row and the tap features of every prompt row."""
+        """run the prompt; returns logits of its last row and the tap features of the last DWIN prompt rows."""
         if GPU_LAYERS: return hy.prefill(ids)
-        m.reset(); feats = []; Tm = max(m.Ts); a = 0; lg = None
-        while a < len(ids):
-            b = min(a + Tm, len(ids)); lg = m.step(ids[a:b], want_logits=(b == len(ids))); feats.append(m.features(b - a)); a = b
-        return lg, np.concatenate(feats)
+        m.reset(); feats = []; lg = None
+        for a, b in m.segments(len(ids)):
+            lg = m.step(ids[a:b], want_logits=(b == len(ids))); feats += [m.features(b - a)] if b > len(ids) - DWIN else []
+        return lg, np.concatenate(feats)[-DWIN:]
 
     def gen(ids, mxt):
         t0 = time.time()
@@ -116,7 +117,9 @@ def main(md, prompts, maxtok, block, outp):
         prep = getattr(dr, "prepare_target_hidden", None); kw = {"target_hidden_prepared": True} if callable(prep) else {}
         P_ = (lambda h: prep(h)) if callable(prep) else (lambda h: h)
         hidden = P_(mx.array(feats[None], dtype=mx.bfloat16))
-        cache = dr.reset(target); ema = float(block)
+        cache = dr.reset(target)
+        for c in cache: c.offset = len(ids) - len(feats)   # rotary positions of the kept rows
+        ema = float(block)
         while len(out) < mxt and out[-1] not in eos:
             if tree:
                 t1 = time.perf_counter(); toks, par, dep, see = tree(out[-1], hidden, cache); t2 = time.perf_counter()

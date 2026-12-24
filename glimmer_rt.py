@@ -26,79 +26,113 @@ class GlimmerANE:
         self.d = Path(os.path.expanduser(d)); self.man = json.loads((self.d / "manifest.json").read_text())
         self.ctx = self.man["ctx"]; self.Ts = self.man["Ts"]; self.inv = np.array(self.man["inv_freq"])
         self.tiers = sorted(self.man.get("tiers", [])) + [self.ctx]
+        self.kT = bool(self.man.get("kT"))   # KT_ATTN build: K of the global layers is stored (nkv, hd, ctx)
+
+    def _k(self, i, K):
+        """K buffer of layer i as a (nkv, rows, hd) view whatever its storage layout"""
+        return K.np.transpose(0, 2, 1) if self.kT and not sliding(i) else K.np
 
     def load(self, unit="ane", verbose=True, share=None):
         """share=<loaded GlimmerANE>: reuse its loaded models; only this instance's own KV / IO buffers and plans are made
         (a second request in flight costs ~KV + IO buffers, not another copy of the weights)."""
-        w0 = wired_gb()
+        w0 = wired_gb(); self.verbose = verbose
         if share is not None:
             self.models, self.fns, self.head_m, self.head = share.models, share.fns, share.head_m, share.head
             self.tiers = sorted(self.man.get("tiers", [])) + [self.ctx]
         else:
             self.models, self.fns = [], []
-            nm = lambda T, tier: f"v{T}" if tier == self.ctx else f"v{T}c{tier}"
             for c in self.man["chunks"]:
                 t0 = time.time(); m = B.Model(self.d / c["path"], compute=unit); self.models.append(m)
-                have = set(m.function_names)
-                self.fns.append({(T, t): m.function(nm(T, t)) for t in self.tiers for T in self.Ts if nm(T, t) in have})
+                self.fns.append({})
                 if verbose: print(f"  loaded {c['path']} {time.time() - t0:.1f}s wired +{wired_gb() - w0:.2f} GB", flush=True)
             self.head_m = B.Model(self.d / "head.aimodel", compute=unit)
             self.head = {T: self.head_m.function(f"v{T}") for T in self.Ts if f"v{T}" in set(self.head_m.function_names)}
-        self.S = {}; slide = {}
-        for tier in self.tiers:
-            st = {"kv": {}, "io": {}, "new": {}, "plan": {}, "logits": {}, "y": {}, "hb": {}, "binds": {}, "ys": {}}
-            Ts = [T for T in self.Ts if all((T, tier) in fn for fn in self.fns)]
-            st["Ts"] = Ts
-            if not Ts: continue
-            for c, fn in zip(self.man["chunks"], self.fns):
-                f = fn[(Ts[0], tier)]
-                for i in c["layers"]:
-                    if sliding(i):
-                        if i not in slide: slide[i] = (f.buffer("input", f"k{i}"), f.buffer("input", f"v{i}"))
-                        st["kv"][i] = slide[i]
-                    else:
-                        st["kv"][i] = (f.buffer("input", f"k{i}"), f.buffer("input", f"v{i}"))
-            for T in Ts:
-                io, binds, new, hb, ys = {}, [], {}, {}, []
-                x = self.fns[0][(T, tier)].buffer("input", "x"); io["x"] = x
-                for c, fn in zip(self.man["chunks"], self.fns):
-                    f = fn[(T, tier)]; ins = {"x": x}
-                    for n in f.input_names:
-                        if n in SHARED:
-                            if n not in io: io[n] = f.buffer("input", n)
-                            ins[n] = io[n]
-                    outs = {"y": f.buffer("output", "y")}
-                    for i in c.get("taps", []):
-                        outs[f"h{i}"] = hb[i] = f.buffer("output", f"h{i}")
-                    hb[c["layers"][-1]] = outs["y"]
-                    for i in c["layers"]:
-                        ins[f"k{i}"], ins[f"v{i}"] = st["kv"][i]
-                        new[i] = (f.buffer("output", f"kn{i}"), f.buffer("output", f"vn{i}"))
-                        outs[f"kn{i}"], outs[f"vn{i}"] = new[i]
-                    binds.append(f.bind(ins, outs)); x = outs["y"]; ys.append(x)
-                st["io"][T], st["new"][T], st["y"][T], st["hb"][T] = io, new, x, hb
-                st["plan"][T] = {False: B.Plan(binds)}; st["binds"][T], st["ys"][T] = binds, ys
-                if T in self.head:
-                    h = self.head[T]; st["logits"][T] = h.buffer("output", "logits")
-                    st["plan"][T][True] = B.Plan(binds + [h.bind({"x": x}, {"logits": st["logits"][T]})])
-            self.S[tier] = st
-        self.tiers = [t for t in self.tiers if t in self.S]
-        if verbose: print(f"  bound tiers {self.tiers}; wired +{wired_gb() - w0:.2f} GB", flush=True)
+        self.S, self.slide = {}, {}; self.tiers = [t for t in self.tiers if any(self._nm(T, t) in self.models[0].function_names for T in self.Ts)]
+        self._bind(self.tiers[0])   # larger contexts are loaded when a request grows into them: their working memory is ~2 GB
+        if verbose: print(f"  tiers {self.tiers}, bound {self.tiers[0]}; wired +{wired_gb() - w0:.2f} GB", flush=True)
         self.reset()
+
+    def _nm(self, T, tier): return f"v{T}" if tier == self.ctx else f"v{T}c{tier}"
+
+    def _bind(self, tier):
+        t0 = time.time(); slide = self.slide
+        for m, fn in zip(self.models, self.fns):
+            have = set(m.function_names); fn.update({(T, tier): m.function(self._nm(T, tier)) for T in self.man["Ts"] if self._nm(T, tier) in have and (T, tier) not in fn})
+        st = {"kv": {}, "io": {}, "new": {}, "plan": {}, "logits": {}, "y": {}, "hb": {}, "binds": {}, "ys": {}}
+        Ts = [T for T in self.man["Ts"] if all((T, tier) in fn for fn in self.fns)]
+        st["Ts"] = Ts
+        for c, fn in zip(self.man["chunks"], self.fns):
+            f = fn[(Ts[0], tier)]
+            for i in c["layers"]:
+                if sliding(i):
+                    if i not in slide: slide[i] = (f.buffer("input", f"k{i}"), f.buffer("input", f"v{i}"))
+                    st["kv"][i] = slide[i]
+                else:
+                    st["kv"][i] = (f.buffer("input", f"k{i}"), f.buffer("input", f"v{i}"))
+        for T in Ts:
+            io, binds, new, hb, ys = {}, [], {}, {}, []
+            x = self.fns[0][(T, tier)].buffer("input", "x"); io["x"] = x
+            for c, fn in zip(self.man["chunks"], self.fns):
+                f = fn[(T, tier)]; ins = {"x": x}
+                for n in f.input_names:
+                    if n in SHARED:
+                        if n not in io: io[n] = f.buffer("input", n)
+                        ins[n] = io[n]
+                outs = {"y": f.buffer("output", "y")}
+                for i in c.get("taps", []):
+                    outs[f"h{i}"] = hb[i] = f.buffer("output", f"h{i}")
+                hb[c["layers"][-1]] = outs["y"]
+                for i in c["layers"]:
+                    ins[f"k{i}"], ins[f"v{i}"] = st["kv"][i]
+                    new[i] = (f.buffer("output", f"kn{i}"), f.buffer("output", f"vn{i}"))
+                    outs[f"kn{i}"], outs[f"vn{i}"] = new[i]
+                binds.append(f.bind(ins, outs)); x = outs["y"]; ys.append(x)
+            st["io"][T], st["new"][T], st["y"][T], st["hb"][T] = io, new, x, hb
+            st["plan"][T] = {False: B.Plan(binds)}; st["binds"][T], st["ys"][T] = binds, ys
+            if T in self.head:
+                h = self.head[T]; st["logits"][T] = h.buffer("output", "logits")
+                st["plan"][T][True] = B.Plan(binds + [h.bind({"x": x}, {"logits": st["logits"][T]})])
+        self.S[tier] = st; self.t_bind = time.time() - t0
+
+    def _leave(self):
+        """drop the current context size before another one is loaded, so two are never in memory at once"""
+        for k in self.S[self.tier]: setattr(self, k, None)
+        for t in list(self.S): self._drop(t)
+
+    def _drop(self, tier):
+        """free the functions and buffers of a context size (not the shared sliding-window KV)"""
+        self.S.pop(tier, None)
+        for fn in self.fns:
+            for k in [k for k in fn if k[1] == tier]: del fn[k]
 
     def _use(self, tier):
         self.tier = self.cap = tier
+        if tier not in self.S:
+            self._bind(tier)
+            if self.verbose: print(f"  context {tier} loaded in {self.t_bind:.1f}s", flush=True)
         for k, v in self.S[tier].items(): setattr(self, k, v)
 
     def _ensure(self, need):
         if need <= self.cap: return
-        old = self.kv; self._use(min(t for t in self.tiers if t >= need))
-        for i, (k, v) in self.kv.items():
-            if sliding(i): continue
-            k.np[:, :self.pos] = old[i][0].np[:, :self.pos]; v.np[:, :self.pos] = old[i][1].np[:, :self.pos]
+        old = {i: (self._k(i, k)[:, :self.pos].copy(), v.np[:, :self.pos].copy()) for i, (k, v) in self.kv.items() if not sliding(i)}
+        self._leave(); self._use(min(t for t in self.tiers if t >= need))
+        for i, (k, v) in old.items():
+            self._k(i, self.kv[i][0])[:, :self.pos] = k; self.kv[i][1].np[:, :self.pos] = v
 
     def reset(self):
+        if getattr(self, "tier", None) not in (None, self.tiers[0]): self._leave()
         self._use(self.tiers[0]); self.pos = 0; self.rowpos = np.full(WIN, -10**9)
+
+    def segments(self, n, pos=0):
+        """[(a, b)] prefill calls for n prompt tokens from position pos: the largest entry of the context size each call lands in
+        (e.g. 64 below 4K, 32 above); the last call fits an entry the output head also has."""
+        has = lambda t: [T for T in self.man["Ts"] if self._nm(T, t) in self.models[0].function_names]
+        out, a = [], 0; tier = lambda need: min(t for t in self.tiers if t >= max(need, self.cap))   # never below the context size already in use
+        while a < n:
+            m = min(n - a, max(has(tier(0)))); Ts = has(tier(pos + a + m)); m = min(m, max(Ts))
+            if a + m == n and min(T for T in Ts if T >= m) not in self.head: m = min(m, max(T for T in Ts if T in self.head))
+            out.append((a, a + m)); a += m
+        return out
 
     def _embed(self, ids):
         """embed_rows with a per-token cache (dequantizing from the MLX weights costs ~ms per call)."""
@@ -115,10 +149,10 @@ class GlimmerANE:
         n = len(ids); assert self.pos + n <= self.ctx
         self._ensure(self.pos + n)
         Tm = max(self.Ts)
-        if n > Tm:
-            for a in range(0, n - (n - 1) % Tm - 1, Tm): self.step(ids[a:a + Tm], want_logits=False)
-            a = (n - 1) // Tm * Tm
-            return self.step(ids[a:], want_logits, commit, times)
+        if n > Tm or (want_logits and tree is None and min(t for t in self.Ts if t >= n) not in self.head):   # the head lacks the largest entry
+            seg = self.segments(n, self.pos)
+            for a, b in seg[:-1]: self.step(ids[a:b], want_logits=False)
+            return self.step(ids[seg[-1][0]:], want_logits, commit, times, argmax)
         T = min(t for t in self.Ts if t >= n)
         io = self.io[T]
         x = np.zeros((T, hid), f16); x[:n] = self._embed(ids)
@@ -177,7 +211,7 @@ class GlimmerANE:
         T, _, _ = self._pend; m = len(rows); p = self.pos + np.arange(m)
         for i, (kn, vn) in self.new[T].items():
             K, V = self.kv[i]; dst = p % WIN if sliding(i) else p
-            K.np[:, dst] = kn.np[:, rows]; V.np[:, dst] = vn.np[:, rows]
+            self._k(i, K)[:, dst] = kn.np[:, rows]; V.np[:, dst] = vn.np[:, rows]
         self.rowpos[p % WIN] = p; self.pos += m
 
     def features(self, k):
@@ -196,7 +230,7 @@ class GlimmerANE:
             else:
                 parts = [(a, 0, m)]
             for dst, src, k in parts:
-                K.np[:, dst:dst + k] = kn.np[:, src:src + k]; V.np[:, dst:dst + k] = vn.np[:, src:src + k]
+                self._k(i, K)[:, dst:dst + k] = kn.np[:, src:src + k]; V.np[:, dst:dst + k] = vn.np[:, src:src + k]
         self.rowpos[p[:m] % WIN] = p[:m]
         self.pos += m
 

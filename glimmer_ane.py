@@ -178,6 +178,9 @@ class SConv(nn.Module):
 QDIR = None
 TAPS = {int(t) for t in os.environ.get("TAPS", "1,13,25,37,49").split(",") if t}   # DFlash-2 drafter feature layers
 TREE_T = {int(t) for t in os.environ.get("TREE_T", "").split(",") if t}   # entries whose within-block mask is an input (mask_b): tree drafts
+KT_ATTN = os.environ.get("KT_ATTN", "0") == "1"   # long context: global K history as (nkv, hd, ctx), keys in blocks of KT_BLOCK, mask_g row 0 only; the only way 32K compiles for the ANE
+KT_BLOCK = int(os.environ.get("KT_BLOCK", 2048))
+KT_STREAM = os.environ.get("KT_STREAM", "1") == "1"   # 0: keep the scores of every block until the shared max is known (~+0.2 GB per chunk at 32K)
 DOWN_PRE = float(os.environ.get("DOWN_PRE", 1.0))   # scale the down_proj input by 1/DOWN_PRE (fp16 headroom), undone by the scale
 
 
@@ -228,10 +231,26 @@ class Layer(nn.Module):
             qh, kh = rope(qh), rope(kh)
         kt, vt = kh.permute(1, 0, 2), vh.permute(1, 0, 2)   # (nkv, T, hd)
         q4 = qh.reshape(T, nkv, grp, hd).permute(1, 2, 0, 3).reshape(nkv, grp * T, hd)
-        sc_h = (q4 @ k_st.transpose(1, 2)).reshape(nkv, grp, T, ctx) + mask.reshape(1, 1, T, ctx)
         sc_b = (q4 @ kt.transpose(1, 2)).reshape(nkv, grp, T, T) + (self.causal if mb is None else mb.reshape(1, 1, T, T))
-        pr = torch.softmax(torch.cat([sc_h, sc_b], -1), -1).reshape(nkv, grp * T, ctx + T)
-        o = pr[:, :, :ctx] @ v_st + pr[:, :, ctx:] @ vt
+        if KT_ATTN and not self.sl:   # softmax over history blocks + the new block, sharing one max
+            n = min(ctx, KT_BLOCK); m1 = mask[:1].reshape(1, 1, ctx); sc_b = sc_b.reshape(nkv, grp * T, T)
+            if KT_STREAM:   # one block alive at a time: running max, earlier sums rescaled when it grows (working memory independent of ctx)
+                mx = sc_b.amax(-1, keepdim=True); e = torch.exp(sc_b - mx); den = e.sum(-1, keepdim=True); o = e @ vt
+                for j in range(0, ctx, n):
+                    sc = q4 @ k_st[..., j:j + n] + m1[..., j:j + n]; m2 = torch.maximum(mx, sc.amax(-1, keepdim=True)); r = torch.exp(mx - m2); e = torch.exp(sc - m2)
+                    den = den * r + e.sum(-1, keepdim=True); o = o * r + e @ v_st[:, j:j + n]; mx = m2
+            else:
+                scs = [q4 @ k_st[..., j:j + n] + m1[..., j:j + n] for j in range(0, ctx, n)]
+                mx = sc_b.amax(-1, keepdim=True)
+                for sc in scs: mx = torch.maximum(mx, sc.amax(-1, keepdim=True))
+                eb = torch.exp(sc_b - mx); den = eb.sum(-1, keepdim=True); o = eb @ vt
+                for b, sc in enumerate(scs):
+                    e = torch.exp(sc - mx); den = den + e.sum(-1, keepdim=True); o = o + e @ v_st[:, b * n:(b + 1) * n]
+            o = o / den
+        else:
+            sc_h = (q4 @ k_st.transpose(1, 2)).reshape(nkv, grp, T, ctx) + mask.reshape(1, 1, T, ctx)
+            pr = torch.softmax(torch.cat([sc_h, sc_b], -1), -1).reshape(nkv, grp * T, ctx + T)
+            o = pr[:, :, :ctx] @ v_st + pr[:, :, ctx:] @ vt
         o = o.reshape(nkv, grp, T, hd).permute(2, 0, 1, 3).reshape(T, nh * hd).transpose(0, 1).reshape(1, nh * hd, 1, T)
         o = o * torch.sigmoid(self.m_ag(h))   # gated attention
         x = x + rms_hidden(self.m_o(o), self.ln_post_attn, PEPS)
@@ -275,7 +294,7 @@ class Chunk(nn.Module):
         if self.has_s: ex += [torch.ones(T, hd), torch.zeros(T, hd), torch.zeros(T, WIN)]
         if self.has_g: ex += [torch.zeros(T, self.ctx)]
         if T in TREE_T: ex += [torch.zeros(T, T)]
-        for l in self.layers: ex += [torch.zeros(nkv, l.ctx, hd), torch.zeros(nkv, l.ctx, hd)]
+        for l in self.layers: ex += [torch.zeros(nkv, hd, l.ctx) if KT_ATTN and not l.sl else torch.zeros(nkv, l.ctx, hd), torch.zeros(nkv, l.ctx, hd)]
         return tuple(e.to(torch.float16) for e in ex)
 
 
@@ -393,8 +412,8 @@ if __name__ == "__main__":
     elif args[0] == "build":
         quant = opt.get("quant", "lut" if (QDIR or os.environ.get("FIT", "1") == "1") else "none"); ctx = int(opt.get("ctx", 4096)); cs = int(opt.get("chunk", 4))
         mp = out / "manifest.json"
-        man = json.loads(mp.read_text()) if mp.exists() else {"ctx": ctx, "Ts": [t for t in Ts_env() if isinstance(t, int)], "quant": quant, "chunks": [],
-                                                             "inv_freq": inv_freq().tolist(), "taps": sorted(TAPS), "tiers": sorted({int(t.split("c")[1]) for t in Ts_env() if isinstance(t, str)})}
+        man = json.loads(mp.read_text()) if mp.exists() else {"ctx": ctx, "Ts": sorted({t if isinstance(t, int) else int(t.split("c")[0]) for t in Ts_env()}), "quant": quant, "chunks": [],
+                                                             "inv_freq": inv_freq().tolist(), "taps": sorted(TAPS), "tiers": sorted({int(t.split("c")[1]) for t in Ts_env() if isinstance(t, str)}), "kT": KT_ATTN}
         for a in range(0, len(layers), cs):
             ls = layers[a:a + cs]
             if any(c["layers"] == ls for c in man["chunks"]): continue

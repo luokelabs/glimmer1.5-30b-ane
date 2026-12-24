@@ -32,6 +32,7 @@ def run(prompt, max_tokens):
     x = mx.array(ids)[None]
     kw = dict(max_tokens=max_tokens, temperature=0.0)
     if draft is not None: kw.update(draft_model=draft, draft_kind=kind)
+    if os.environ.get("PFSTEP"): kw["prefill_step_size"] = int(os.environ["PFSTEP"])   # 512: needed for 8K+ prompts on a 32 GB machine
     if os.environ.get("BLOCK"): kw["draft_block_size"] = int(os.environ["BLOCK"])
     t0 = time.time(); times = []; out = []
     for t, _ in generate_step(x, model, None, None, **kw):

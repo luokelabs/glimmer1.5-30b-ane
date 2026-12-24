@@ -19,7 +19,7 @@ def _p(env, default):
 
 GLIM_MLX = _p("GLIM_MLX", ROOT / "models/glimmer15-int4-mlx")
 DRAFT = _p("DRAFT", ROOT / "models/glimmer15-int4-assistant-mlx")
-ANE_MODEL = _p("MD", ROOT / "models/glimmer15-ane-4k")
+ANE_MODEL = _p("MD", ROOT / "models/glimmer15-ane-32k")
 FORGE = _p("FORGE_DIR", ROOT / "third_party/anemll-forge")
 BRIDGE = FORGE / "coreai/swift_bridge"
 WORK = _p("GLIM_WORK", ROOT / "work")
@@ -27,6 +27,6 @@ QUALITY_DATA = _p("QUALITY_DATA", WORK / "quality_data")
 
 
 def coreai_cache_dirs():
-    """Core AI's compiled-program cache, one folder per macOS build (e.g. 26A434/python)."""
+    """Core AI's compiled-program cache, one folder per macOS build and host binary (e.g. 26A434/python3-12)."""
     base = Path.home() / "Library/Caches/coreai-cache"
-    return sorted(base.glob("*/python")) if base.exists() else []
+    return sorted(base.glob("*/python*")) if base.exists() else []

@@ -13,9 +13,7 @@ from mlx_vlm.models.cache import KVCache
 from mlx_vlm.models.base import create_causal_mask
 from glimmer_rt import GlimmerANE, wired_gb
 from glimmer_ane import sliding, WIN
-from ane_spec import load_drafter, MLX
-
-SEG = 64
+from ane_spec import load_drafter, MLX, DWIN
 
 
 class Hybrid:
@@ -37,22 +35,22 @@ class Hybrid:
         mx.eval(r); r = [np.array(a) for a in r]; k = 1 + len(self.taps)
         return r[0], {i: (r[k + 2 * i], r[k + 2 * i + 1]) for i in range(self.nl)}, dict(zip(self.taps, r[1:k]))
 
-    def ane(self, seg, g, last):
+    def ane(self, seg, g, last, keep=True):
         t = time.perf_counter(); m = self.m
         lg = m.step_tail(*g, self.c0, want_logits=last) if self.c0 else m.step(seg, want_logits=last)
-        return lg, m.features(len(seg)), time.perf_counter() - t
+        return lg, m.features(len(seg)) if keep else None, time.perf_counter() - t
 
     def prefill(self, ids, serial=False):
-        """logits of the last segment's rows, drafter features of all rows; self.busy = (GPU s, ANE s)"""
+        """logits of the last segment's rows, drafter features of the last DWIN rows; self.busy = (GPU s, ANE s)"""
         self.m.reset(); cache = [KVCache() for _ in range(self.nl)]; futs = []; tg = 0.0
-        for a in range(0, len(ids), SEG):
-            seg = ids[a:a + SEG]; g = None
+        for a, b in self.m.segments(len(ids)):
+            seg = ids[a:b]; g = None
             if self.c0: t = time.perf_counter(); g = self.gpu(seg, cache); tg += time.perf_counter() - t
-            futs.append(self.pool.submit(self.ane, seg, g, a + SEG >= len(ids)))
+            futs.append(self.pool.submit(self.ane, seg, g, b == len(ids), b > len(ids) - DWIN))
             if serial: futs[-1].result()
             if self.c0: self.m._embed(seg)   # keep the embedding cache as warm as an ANE-only prefill does (else ~3 ms of misses per verify call); the ANE is the bottleneck here
         r = [f.result() for f in futs]; self.busy = (tg, sum(x[2] for x in r))
-        return r[-1][0], np.concatenate([x[1] for x in r])
+        return r[-1][0], np.concatenate([x[1] for x in r if x[1] is not None])[-DWIN:]
 
 
 if __name__ == "__main__":
@@ -63,7 +61,7 @@ if __name__ == "__main__":
         R = json.load(open(f"{src}/ref.json")); K = []; ok = n = 0; ls = lambda x: x - np.logaddexp.reduce(x.astype(np.float64), -1, keepdims=True)
         for k, s in enumerate(R["seqs"]):
             ref = np.load(f"{src}/logits_{k}.npy").astype(np.float64); a = s["prompt_len"] - 1; hy.prefill(s["seq"][:a])
-            lg = m.step(s["seq"][a:a + len(ref)]); lr, la = ls(ref), ls(lg)
+            lg = np.concatenate([m.step(s["seq"][a + j:min(a + j + 16, a + len(ref))]) for j in range(0, len(ref), 16)]); lr, la = ls(ref), ls(lg)
             K += (np.exp(lr) * (lr - la)).sum(-1).tolist(); print(f"  seq {k} ({a} tok): KL {np.mean(K[-len(ref):]):.4f} top-1 {int((ref.argmax(-1) == lg.argmax(-1)).sum())}/{len(ref)}");
             ok += int((ref.argmax(-1) == lg.argmax(-1)).sum()); n += len(ref)
         print(f"c0 {c0}: KL mean {np.mean(K):.4f} median {np.median(K):.4f}; top-1 {ok}/{n}", flush=True); sys.exit()

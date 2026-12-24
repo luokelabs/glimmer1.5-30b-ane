@@ -6,13 +6,13 @@
 global without positional encoding. Attention output is gated; norms sit before and after each block.
 
 ```
-glimmer15-ane-4k/
+glimmer15-ane-32k/
   chunk_L00-03.aimodel … chunk_L48-51.aimodel   13 chunks of 4 layers (3 sliding + 1 global), ~1 GB each
   head.aimodel                                  final norm + output layer (202,048 tokens)
   final_norm.npy, manifest.json
 ```
 
-Entries: T = 1 (plain decode), 8, 16 (verification), 64 (prefill). They share one copy of the weights. Token embeddings are
+Entries: T = 1 (plain decode), 16 (verification) and 32 (prefill) at 32K context; 16 and 64 at 4K. They share one copy of the weights. Token embeddings are
 looked up in the MLX weights, which the drafter needs anyway.
 
 ## The rewrite (`glimmer_ane.py`)
@@ -22,6 +22,17 @@ looked up in the MLX weights, which the drafter needs anyway.
 - KV history is an input and new K/V rows are outputs; the host writes them back into IOSurfaces that are bound once.
   With 2 KV heads the cache is small. Sliding layers use a 2048-row ring.
 - The hidden states after layers 1, 13, 25, 37 and 49 are extra outputs: the DFlash-2 drafter needs them.
+
+## 32K context (`KT_ATTN=1`)
+
+- The plain attention does not compile for the ANE at 32K: Core AI falls back to the GPU (235 ms instead of ~11 ms for a T=16 call of one
+  chunk) and the output is not finite. Blocked attention works: the global layers' K history is stored as `(nkv, hd, ctx)`, keys are read
+  in blocks of 2048, and a running maximum with rescaled sums stands in for one big softmax, so only one block of scores is alive at a time.
+- One chunk, random weights: T=16 takes 8.6 ms at 4K and 10.7 ms at 32K; prefill 20.6 ms per 64 tokens at 4K, 13.3 ms per 32 at 32K.
+- **The largest entry sets the working memory, even when it is never called.** With T=64 also at 32K each chunk took ~0.1 GB more, free memory
+  fell below 4 GB, and decoding dropped to ~8 tok/s because the memory guard kept pausing the run. T=32 at 32K fixed that at the same time per token.
+- Only one context size is bound at a time. On the switch the runtime copies the global KV out, drops the 4K functions, then loads the 32K ones.
+  The sliding-window KV is shared. The drafter only gets the features of the last 2047 prompt tokens, which is all it attends to.
 
 ## Weight format
 

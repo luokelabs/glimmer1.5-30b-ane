@@ -9,5 +9,5 @@ for p in json.load(open(src)):
     e = tok.encode(tok.apply_chat_template([{"role": "user", "content": p[1]}], add_generation_prompt=True, tokenize=False, reasoning_effort="low"), add_special_tokens=False)
     for k in range(n + 1):
         lg, f = hy.prefill(e, serial=(k == n)); L = 4 * c0
-        kv = lambda a, b: h(np.stack([x.np[:, :min(len(e), x.np.shape[1])] for i in range(a, b) if not sliding(i) for x in m.kv[i]])) if b > a else "-"
+        kv = lambda a, b: h(np.stack([x[:, :len(e)] for i in range(a, b) if not sliding(i) for x in (m._k(i, m.kv[i][0]), m.kv[i][1].np)])) if b > a else "-"
         print(p[0], len(e), "serial" if k == n else f"pipe{k}", "kv gpu", kv(0, L), "kv ane", kv(L, 52), "feat", h(f), "logits", h(lg), int(lg[-1].argmax()), flush=True)
