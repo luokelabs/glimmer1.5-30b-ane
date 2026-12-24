@@ -8,6 +8,8 @@ Mac mini (M6, 32 GB) this decodes 59–79% faster than the GPU alone and uses ab
 > The methods come from [gemma4-31b-ane](https://github.com/luokelabs/gemma4-31b-ane); this repo adds tree drafts and a
 > GPU + ANE prefill pipeline.
 
+Full write-up and results: [Running Muse Glimmer 1.5 30B on the Apple ANE](https://luoke.ai/blog/muse-glimmer-1p5-30b-ane?utm_source=github&utm_medium=referral)
+
 [中文说明](README_zh.md) · Model weights: [Hugging Face](https://huggingface.co/luokelabs/Muse-Glimmer-1.5-30B-CoreAI-ANE) · [Results](docs/results.md) · [Engineering notes](docs/engineering_notes.md) · [Full lab notes (Chinese)](docs/lab_notes_zh.md)
 
 | Mac mini M6 32 GB, greedy; GPU → this repo | ~170 tokens (16 prompts) | 553–1075 (6) | 2160–3365 (6) | 8K–30K (9) |
